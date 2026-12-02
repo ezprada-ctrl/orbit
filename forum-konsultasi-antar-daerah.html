@@ -4620,7 +4620,11 @@ function renderTanggapan(){
   const m = cari(S.aktifId); if(!m) return go('dash');
   // ketikan yang belum dicatat milik masalah lain tidak boleh ikut tercatat di masalah ini
   const tgI = $id('tgIsi');
-  if(tgI.dataset.mid !== m.id){ $id('tgDaerah').value = ''; tgI.value = ''; tgI.dataset.mid = m.id; $id('tgNama').value = ''; $id('tgNama').dataset.id = ''; }
+  if(tgI.dataset.mid !== m.id){
+    if(tgI.dataset.mid) drafSegarkan();   // ketikan masalah sebelumnya diamankan dulu sebagai draf
+    $id('tgDaerah').value = ''; tgI.value = ''; tgI.dataset.mid = m.id; $id('tgNama').value = ''; $id('tgNama').dataset.id = '';
+    drafTgMuat(m.id);   // dan draf milik masalah ini (bila ada) dikembalikan
+  }
   document.getElementById('ctxTanggapan').innerHTML = blokKonteks(m);
   renderSasaran(m);
   renderLigaTg();   // Liga Inovasi: jendela bid / pemenang untuk masalah ini
@@ -4699,6 +4703,7 @@ function tambahTanggapan(){
   simpan();
   ligaTautTanggapan(nama, i.value.trim());   // relasikan ke bid yang sedang giliran bicara
   d.value = ''; i.value = ''; $id('tgNama').value = ''; $id('tgNama').dataset.id = '';
+  drafSegarkan();   // sudah dicatat: draf-nya dihapus seketika
   renderTanggapan(); renderPanel('tanggapan');
   if(baru && !daerahStandar(nama)) toast('"' + nama + '" tidak dikenali sebagai nama wilayah resmi — tulis lengkap (mis. Kota/Kabupaten ...) supaya tidak terhitung dobel.');
   else if(baru) toast(nama + ' bergabung ke forum.');
@@ -7635,6 +7640,7 @@ function renderPembicara(){
     + comboPesertaHTML('stdPembicara', s.peserta.length ? 'Ketik nama atau unit kerja…' : 'Ketik nama pembicara…');
   pasangComboPeserta('stdPembicara', daftarPembicara(s), {pra: pra || null});
   $id('stdPembicara').addEventListener('combo-pilih', ()=> $id('stdIsi').focus());
+  if(typeof drafPembicaraMuat === 'function') drafPembicaraMuat();   // pembicara draf dikte yang dipulihkan
 }
 
 /* Nama yang diketik tapi belum terdaftar langsung dijadikan peserta baru —
@@ -7730,9 +7736,11 @@ function stdSesiBaru(){
 function stdBukaSesi(id){
   hentikanDikte();
   if(!N.sesi.some(s => s.id === id)) return;
+  drafSegarkan();   // teks yang sedang ada di kolom diamankan untuk sesi lama
   N.aktifId = id; simpanN();
   if(stdTabAktif === 'cari') stdTabAktif = 'catat';
   renderStd();
+  drafSegarkan();   // kolom berganti ke draf milik sesi yang baru dibuka
 }
 function stdGantiNamaSesi(){
   const s = sesiStd(); if(!s) return;
@@ -8561,6 +8569,122 @@ ${s.entri.map((e,i)=>{ const p = penutur(s, e);
 }
 
 pasangDikte('stdIsi', 'micStd');
+
+/* ==================================================================
+   DRAF DIKTE — teks yang belum dicatat tidak hilang saat halaman dimuat ulang
+   ------------------------------------------------------------------
+   Teks dikte hanya hidup di kolom isian sampai tombol Catat diklik. Bila
+   browser ter-refresh/crash di tengah dikte panjang, semuanya lenyap.
+   Karena itu isi kolom (Mode Standar: stdIsi + pembicara; forum: tgIsi +
+   daerah + nama) disalin ke penyimpanan browser tiap ~1,5 detik, saat
+   mengetik, dan saat halaman ditutup. Draf dihapus sendiri begitu kolom
+   kosong (setelah Catat / dikosongkan manual). Draf dikunci per sesi /
+   per masalah, jadi tidak tercampur.
+   ================================================================== */
+const DRAF_KEY = 'orbit-draf-dikte';
+function drafBaca(){
+  try{ const d = JSON.parse(localStorage.getItem(DRAF_KEY)); return d && typeof d === 'object' ? d : {}; }
+  catch(e){ return {}; }
+}
+function drafTulis(d){
+  try{ if(Object.keys(d).length) localStorage.setItem(DRAF_KEY, JSON.stringify(d)); else localStorage.removeItem(DRAF_KEY); }
+  catch(e){}
+}
+/* nilai null = hapus. Mengembalikan true bila ada yang berubah. */
+function drafPasang(d, k, nilai){
+  if(nilai){
+    const sama = d[k] && d[k].isi === nilai.isi && d[k].pid === nilai.pid && d[k].p === nilai.p && d[k].daerah === nilai.daerah;
+    if(sama) return false;
+    d[k] = nilai; return true;
+  }
+  if(k in d){ delete d[k]; return true; }
+  return false;
+}
+let drafStdSid = null;   // sesi Mode Standar pemilik teks yang sedang ada di kolom
+
+function drafStdMuat(sid){
+  const s = N.sesi.find(x => x.id === sid), inI = $id('stdIsi');
+  const x = drafBaca()['std:' + sid];
+  if(!s || !x || !x.isi || inI.value.trim()) return false;
+  inI.value = x.isi;
+  drafPembicaraMuat();   // kolom pembicara ada/tidaknya tergantung layar; diisi bila sudah ada
+  inI.dispatchEvent(new Event('input', {bubbles: true}));
+  return true;
+}
+/* Kolom pembicara dibuat ulang tiap renderPembicara(), jadi pemulihannya
+   dipanggil juga dari sana. Hanya bila kolom isi memang milik sesi ini. */
+function drafPembicaraMuat(){
+  const s = sesiStd(), inP = $id('stdPembicara');
+  if(!s || !inP || drafStdSid !== s.id || inP.value.trim() || !$id('stdIsi').value.trim()) return;
+  const x = drafBaca()['std:' + s.id];
+  if(!x || !x.p) return;
+  inP.value = x.p;
+  inP.dataset.id = (x.pid && s.peserta.some(p => p.id === x.pid)) ? x.pid : '';
+}
+function drafTgMuat(mid){
+  const x = drafBaca()['tg:' + mid];
+  if(!x || !x.isi) return;
+  const tI = $id('tgIsi');
+  tI.value = x.isi;
+  $id('tgDaerah').value = x.daerah || '';
+  $id('tgNama').value = x.p || '';
+  $id('tgNama').dataset.id = x.pid || '';
+  tI.dispatchEvent(new Event('input', {bubbles: true}));
+  toast('Tanggapan yang belum dicatat dipulihkan dari draf.');
+}
+
+function drafSegarkan(){
+  try{
+    let d = drafBaca(), ubah = false;
+    const inI = $id('stdIsi'), inP = $id('stdPembicara'), s = sesiStd();
+    // kolom pembicara belum tentu ada di layar; bila tak ada, pembicara di draf dibiarkan apa adanya
+    const pemb = (sid) => { const o = d['std:' + sid] || {}; return inP ? {pid: inP.dataset.id || '', p: inP.value} : {pid: o.pid || '', p: o.p || ''}; };
+    if(inI && s){
+      if(drafStdSid && drafStdSid !== s.id){
+        // sesi aktif berganti: teks di kolom milik sesi lama, simpan di sana lalu kosongkan
+        if(inI.value.trim()) ubah = drafPasang(d, 'std:' + drafStdSid, {isi: inI.value, ...pemb(drafStdSid), t: Date.now()}) || ubah;
+        if(ubah){ drafTulis(d); ubah = false; }
+        inI.value = ''; if(inP){ inP.value = ''; inP.dataset.id = ''; }
+        inI.style.height = '';
+        drafStdSid = s.id;
+        if(drafStdMuat(s.id)) toast('Catatan yang belum disimpan di sesi ini dipulihkan dari draf.');
+        d = drafBaca();
+      }
+      if(!drafStdSid) drafStdSid = s.id;
+      const v = inI.value;
+      ubah = drafPasang(d, 'std:' + s.id, v.trim() ? {isi: v, ...pemb(s.id), t: Date.now()} : null) || ubah;
+    }
+    const tI = $id('tgIsi'), mid = tI && tI.dataset.mid;
+    if(mid && cari(mid)){
+      const v = tI.value;
+      ubah = drafPasang(d, 'tg:' + mid, v.trim()
+        ? {isi: v, daerah: $id('tgDaerah').value, pid: $id('tgNama').dataset.id || '', p: $id('tgNama').value, t: Date.now()} : null) || ubah;
+    }
+    if(ubah) drafTulis(d);
+  }catch(e){}
+}
+
+/* Dipanggil dari init() SESUDAH muatN(): data sesi baru terbaca saat itu,
+   dan pemulihan memerlukannya. */
+function drafMulai(){ try{ (function(){
+  // buang draf yang sudah lebih dari 14 hari
+  const d = drafBaca(); let ubah = false;
+  Object.keys(d).forEach(k => {
+    if(!d[k] || !d[k].t || Date.now() - d[k].t > 14 * 864e5){ delete d[k]; ubah = true; }
+  });
+  if(ubah) drafTulis(d);
+  const s = sesiStd();
+  if(s){
+    drafStdSid = s.id;
+    if(drafStdMuat(s.id)) toast('Ada catatan dikte yang belum dicatat — tekan "Lanjutkan Sesi Terakhir" untuk melihatnya.');
+  }
+  setInterval(drafSegarkan, 1500);
+  document.addEventListener('input', e => {
+    if(e.target && ['stdIsi','stdPembicara','tgIsi','tgDaerah','tgNama'].includes(e.target.id)) drafSegarkan();
+  });
+  window.addEventListener('pagehide', drafSegarkan);
+  document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden') drafSegarkan(); });
+})(); }catch(e){ console.warn('Draf dikte tidak aktif:', e); } }
 
 /* ==================================================================
    BAGIAN J — PETA JEJARING INDONESIA
@@ -9834,6 +9958,7 @@ async function cekSiapKelas(){
   // ?demo memuat data contoh; bila penggantian data dibatalkan, alur normal tetap jalan
   const pakaiContoh = /(^|[?&])demo/.test(location.search) && muatContoh(12, 50);
   muatN();
+  drafMulai();     // dikte yang belum dicatat sebelum halaman dimuat ulang dikembalikan
   jadwalArsip();   // transkrip yang sudah ada (termasuk dari sebelum fitur arsip) langsung diarsipkan
   // SELALU dibuka di layar pembuka, apa pun sesi terakhirnya (forum maupun Mode Standar).
   // Sesi terakhir dilanjutkan lewat tombol "Lanjutkan Sesi Terakhir" di layar itu.
